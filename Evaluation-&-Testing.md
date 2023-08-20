@@ -25,7 +25,7 @@ Much like AlphaZero, uses Monte Carlo Tree Search to explore game states, but ra
 * `dirichlet epsilon`: proportion of root node policy composed of dirichlet noise. This is more useful for AlphaZero/LazyZero, I would advise setting this to 0.0 (no noise) when using Greedy MCTS.
 * `dirichlet alpha`: magnitude of dirichlet noise
 
-# Example Configurations:
+# Example Configurations
 Here are a few example Evaluation configuration files:
 * [Single-Player Evaluation (2048)](https://github.com/lowrollr/turbozero/blob/main/example_configs/2048_test.yaml)
 * [Multi-Player Evaluation (Othello)](https://github.com/lowrollr/turbozero/blob/main/example_configs/othello_baselines.yaml)
