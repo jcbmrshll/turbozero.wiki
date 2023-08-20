@@ -22,7 +22,7 @@ where value loss is given as the mean-squared error of the episode outcome $z$ a
 It's worth noting that all supported trainable algorithms are two-headed evaluators -- they output a policy *p* and an evaluation *v*.
 
 # Evaluation/Test Step
-After collecting *N* selfplay episodes, *E* evaluation episodes are collected against each of any number of configurable baselines. See Testing for more information on baselines. After evaluation episodes are collected, metrics on training progress and evaluation statistics are logged (and plotted if using an interactive python notebook). Selfplay episodes that were in progress when evaluation began will be resumed after evaluation is completed.
+After collecting *N* selfplay episodes, *E* evaluation episodes are collected against each of any number of configurable baselines. See [Baselines](https://github.com/lowrollr/turbozero/wiki/Evaluation-&-Testing#baselines) for more information on baselines. After evaluation episodes are collected, metrics on training progress and evaluation statistics are logged (and plotted if using an interactive python notebook). Selfplay episodes that were in progress when evaluation began will be resumed after evaluation is completed.
 
 # Checkpoints
 After an evaluation step, a checkpoint will be saved, which contains:
@@ -46,7 +46,7 @@ These checkpoints can be loaded such that you can start right where you left off
 * `replay_memory_sample_games`: if True, samples from episodes in memory first, then samples from observation/result pairs within the sampled episode. If false, samples from a queue of observation result pairs.
 * `replay_memory_min_size`: minimum number of samples/episodes that must be acquired prior to executing training steps (important: this will work differently depending on what `replay_memory_sample_games` is set to). If the replay memory does not meet this threshold, training steps will be skipped.
 * `replay_memory_max_size`: maximum size of replay memory queue/buffer
-* `test_config`: configuration for Evaluation step, see Evaluation [PAGE]
+* `test_config`: configuration for Evaluation step, see [Evaluation & Testing](https://github.com/lowrollr/turbozero/wiki/Evaluation-&-Testing)
 
 # Example Configurations:
 * [2048_mini](https://github.com/lowrollr/turbozero/blob/main/example_configs/2048_mini.yaml)
