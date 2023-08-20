@@ -34,7 +34,7 @@ After an evaluation step, a checkpoint will be saved, which contains:
 These checkpoints can be loaded such that you can start right where you left off without remembering the correct configuration. It's worth noting that checkpoints do not save replay memory, so it must be repopulated when loading from a checkpoint.
 
 
-## Training Parameters:
+## Training Parameters
 * `algo_config`: hyperparameters/configuration for the trained algorithm, see algorithm wiki page for more details
 * `episodes_per_epoch`: number of selfplay episodes to collect per epoch
 * `learning_rate`: AdamW learning rate
