@@ -48,7 +48,7 @@ These checkpoints can be loaded such that you can start right where you left off
 * `replay_memory_max_size`: maximum size of replay memory queue/buffer
 * `test_config`: configuration for Evaluation step, see [Evaluation & Testing](https://github.com/lowrollr/turbozero/wiki/Evaluation-&-Testing)
 
-# Example Configurations:
+# Example Configurations
 * [2048_mini](https://github.com/lowrollr/turbozero/blob/main/example_configs/2048_mini.yaml)
 * [Othello_mini](https://github.com/lowrollr/turbozero/blob/main/example_configs/othello_mini.yaml)
 
