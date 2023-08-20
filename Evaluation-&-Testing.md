@@ -1,8 +1,11 @@
+Evaluation is handled by the [`Tester`](https://github.com/lowrollr/turbozero/blob/a66adaa045f63494562b808bae65b2e8969f5ce1/core/test/tester.py#L23) class, with additional functionality for two-player environments implemented in the [`TwoPlayerTester`](https://github.com/lowrollr/turbozero/blob/a66adaa045f63494562b808bae65b2e8969f5ce1/core/test/tester.py#L64) class.
 
-
+Evaluation can be run every epoch as part of a training process, or can be run independently via `--mode=test`. Both are configured the same way. Multi-Player environments are tested against any number of baselines, while single-player environments are evaluated using additional self-play episodes with separate hyperparameters from training episodes (perhaps with temperature = 0.0 or less to no added noise).
 
 # Evaluation/Testing Parameters
-
+* `algo_config`: hyperparameters/configuration for the trained algorithm, see algorithm wiki page for more details
+* `episodes_per_epoch`: number of episodes to collect for each test/baseline
+* [Multi-Player envs] `baselines`: list of baseline evaluator configurations, see below
 
 # Baselines
 ## Random
@@ -22,6 +25,10 @@ Much like AlphaZero, uses Monte Carlo Tree Search to explore game states, but ra
 * `dirichlet epsilon`: proportion of root node policy composed of dirichlet noise. This is more useful for AlphaZero/LazyZero, I would advise setting this to 0.0 (no noise) when using Greedy MCTS.
 * `dirichlet alpha`: magnitude of dirichlet noise
 
+# Example Configurations:
+Here are a few example Evaluation configuration files:
+* [Single-Player Evaluation (2048)](https://github.com/lowrollr/turbozero/blob/main/example_configs/2048_test.yaml)
+* [Multi-Player Evaluation (Othello)](https://github.com/lowrollr/turbozero/blob/main/example_configs/othello_baselines.yaml)
 
 
 
