@@ -19,7 +19,9 @@ Loss is calculated as policy loss + value loss, or:
 
 $l = (z-v)^2 + (c * \pi^T \log{p})$
 
-where value loss is given as the mean-squared error of the episode outcome $z$ and predicted outcome $v$, and policy loss is given as the cross-entropy loss of the search policies $\pi^T$ and the predicted policy vector $p$. Note that weight decay of 0.01 is also applied by default. A policy factor of c is also included, which can be used to help re-balance the weight of the two losses. I would advice you keep this set to 1 unless you know what you are doing.
+where value loss is given as the mean-squared error of the episode outcome $z$ and predicted outcome $v$, and policy loss is given as the cross-entropy loss of the search policies $\pi^T$ and the predicted policy vector $p$. Note that weight decay of 0.01 is also applied by default. A policy factor of c is also included, which can be used to help re-balance the weight of the two losses. I would advise you keep this set to 1 unless you know what you are doing.
+
+It's worth noting that all supported trainable algorithms are two-headed evaluators -- they output a policy and a value head.
 
 ## Evaluation/Test Step
 After collecting *N* selfplay episodes, *E* evaluation episodes are collected against each of any number of configurable baselines. See Testing for more information on baselines. After evaluation episodes are collected, metrics on training progress and evaluation statistics are logged (and plotted if using an interactive python notebook). Selfplay episodes that were in progress when evaluation began will be resumed after evaluation is completed.
