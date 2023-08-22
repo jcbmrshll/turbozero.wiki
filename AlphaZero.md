@@ -3,9 +3,7 @@ There have been countless articles written on AlphaZero and Monte Carlo Tree Sea
 Before reading, I'd suggest you read the original [AlphaZero](https://arxiv.org/abs/1712.01815) paper.
 I'd also recommend [this primer on Monte Carlo Tree Search](https://web.archive.org/web/20180623055344/http://mcts.ai/about/index.html), and finally [this article from Stanford walking through a toy implementation of AlphaZero](https://web.stanford.edu/~surag/posts/alphazero.html). 
 
-These papers and articles focus on single-process AlphaZero, where state is maintained for a single instance of MCTS and a single environment. There have been numerous attempts to optimize and parallelize MCTS and AlphaZero, such as collecting batches of states within a single process prior to model inference, or distributing episode collecting across many processes (this is what was done in the AlphaZero paper, with 5000 TPUs!). Both techniques provide effective ways to scale up AlphaZero, but neither effectively take full advantage of the GPUs/TPUs already being used for model inference, as the MCTS algorithm and environment logic are both still computed with the CPU. Instead of process-based parallelism, this project uses *vectorization* to parallelize environment logic, MCTS, and model inference without data ever leaving the GPU! By encoding environment and MCTS state as multi-dimensional matrices and implementing all operations as matrix operations, every element of the AlphaZero algorithm is vectorized, meaning that instead of being constrained by CPU/GPU instances, processes, and memory, we are instead constrained by GPU memory and throughput. This means the TurboZero implementation can collect episodes and train much, much quicker than traditional implementations by vectorizing across thousands of environments and MCTS instances at once, performing each step of simulation, search, and inference across all instances at once.
-
-
+These papers and articles focus on single-process AlphaZero, where state is maintained for a single instance of MCTS and a single environment. There have been numerous attempts to optimize and parallelize MCTS and AlphaZero, such as collecting batches of states within a single process prior to model inference, or distributing episode collecting across many processes (this is what was done in the AlphaZero paper, with 5000 TPUs!). Both techniques provide effective ways to scale up AlphaZero, but neither effectively take full advantage of the GPUs/TPUs already being used for model inference, as the MCTS algorithm and environment logic are both still computed with the CPU. Instead of process-based parallelism, this project uses *vectorization* to parallelize environment logic, MCTS, and model inference without data ever leaving the GPU! By encoding environment and MCTS state as multi-dimensional matrices and implementing all operations as matrix operations, every element of the AlphaZero algorithm is vectorized, meaning that instead of being constrained by CPU/GPU instances, processes, and memory, we are instead constrained by GPU memory and throughput. This means the TurboZero implementation can collect episodes and train much, much quicker than traditional implementations by vectorizing across thousands of environments and MCTS instances at once, performing each step of simulation, search, and inference across all instances at once. This page will mostly focus on vectorized MCTS, as it is the main departure from traditional AlphaZero implementations.
 
 # Implementation Details
 Rather than try to explain the vectorized implementation in broad strokes, it'll be easier to walk through it line-by-line, explaining as we go. If you'd like to follow along, the source code can be found [here](https://github.com/lowrollr/turbozero/blob/main/core/algorithms/mcts.py).
@@ -69,29 +67,101 @@ self.next_idx = torch.zeros(
     requires_grad=False
 )
 ```
+such that:
+```python
+self.next_idx[3,2,8] 
+```
+gives the child node_id when action_id = 8 is taken at node_id=2, in environment_id=3.
 There are a few more components to state that we'll touch on as they come up, but we have enough pieces to begin explaining the algorithm itself. 
 
-# MCTS Iteration
+## MCTS Iteration
 Recall that in AlphaZero, MCTS will run for a fixed number of iterations per state evaluation, where each iteration traverses from the root until an unvisited node is encountered, which is then added to the tree. Parameterizing MCTS by its number of iterations is useful in single-process applications, it's simple and grokkable. 
 
 In our vectorized implementations, this gets a bit trickier. A single traditional MCTS iteration from root to leaf traverses a variable number of edges, depending on the state of the evaluator, environment, and search tree. This means that the computation required to execute a single MCTS iteration across many environments could vary greatly from environment to environment, which is something we'd like to avoid in a vectorized implementation. Instead, we'd like to apply the same operations to each environment in parallel, and apply the same quantity of total operations to each environment. 
 
 To achieve this, instead of defining an MCTS iteration as traversing from a root to a leaf, we instead define an iteration as traversing a single edge: we give an MCTS evaluator a budget of edges to travel along. As you'll see, traversing an edge requires a set of fixed operations, meaning that we can apply the same operations to each environment and search tree, regardless of state. 
 
+Operations like backpropagation will of course be applied selectively to leaf nodes, but it is not hard to apply operations selectively while still keeping all operations vectorizable.
+
 So our psuedo-code for *traversal-budgeted* MCTS looks something like:
 
-$$
-for 1..num_iterations do
-
-$$
-
-
-
-such that:
 ```python
-self.next_idx[3,2,8] 
+def mcts_evaluate():
+    # initialize
+    for i in range(num_iterations):
+        # choose an action
+        # traverse the corresponding edge
+        # backpropagate
+    
+    # return root node n-vals
 ```
-gives the child node_id when action_id = 8 is taken at node_id=2, in environment_id=3.
+
+There are a few things to take care of before we start building a tree:
+   * initialize search memory
+   * get policy for root node
+   * apply Dirichlet noise to the policy
+   * save the root node state
+This is done with the following code:
+```python
+    self.reset_search()
+
+	# get root node policy
+    with torch.no_grad():
+        policy_logits, _ = evaluation_fn(self.env)
+
+    # set root node policy, apply dirilecht noise
+    self.p_vals[self.env_indices, self.cur_nodes] = \
+	    (torch.softmax(policy_logits, dim=1) * (1 - self.dirichlet_e)) \
+        + (self.dirilecht.rsample(torch.Size((self.parallel_envs,))) * self.dirichlet_e) 
+        
+    # save root node, so that we can load it again when a leaf node is reached
+    saved = self.env.save_node()
+        
+    # store player id of current player at root node
+    cur_players = self.env.cur_players.clone()
+```
+
+
+### Re-initializing Search Memory
+The relevant parts of MCTS memory are reset using `self.reset_search()`, which is implemented as follows:
+```python
+def reset_search(self) -> None:
+	self.depths.fill_(1)
+	self.cur_nodes.fill_(1)
+	self.visits.zero_()
+	self.visits[:, 0] =  1
+	self.actions.zero_()
+```
+Since we begin iterating at the root node, depths are all reset to 1. Similarly cur_nodes is set equal to the root node_id (1), the visits tensor is cleared out save for the root node, and the actions tensor is cleared.
+
+Note that we do not reset any of the node data tensors ($W, P, N$, next_idx). One of the neat features of this implementation of MCTS is that subtrees are persisted (a feature that DeepMind's mctx project lacks). Persisting subtrees is implemented separately, we'll touch on that later. For now we can assume that all other state tensors are ready to go.
+### Root Node Policy + Dirichlet Noise
+Next, we need to populate the root node policy. We use an evaluation function passed to MCTS, this could be a heuristic or a random number generator, but in the case of AlphaZero it's a neural network. It doesn't really matter what it is, the point is that it generates a policy distribution (set of probabilities for each possible action), and an evaluation value. We just care about the policy distribution right now:
+```python
+with torch.no_grad():
+     policy_logits, _ = evaluation_fn(self.env)
+```
+Next, since we are at the root node, we apply Dirichlet noise to the probability distribution, according to parameters $\alpha, \epsilon$ by the following:
+$$ P_{root}(S) = (P(S) * (1 - \epsilon)) + (Dir(\alpha) * \epsilon)$$
+(This is covered on page 14 of the AlphaZero paper)
+We perform this operation and store the noisy distribution with:
+```python
+self.p_vals[self.env_indices, self.cur_nodes] = \
+	    (torch.softmax(policy_logits, dim=1) * (1 - self.dirichlet_e)) \
+        + (self.dirilecht.rsample(torch.Size((self.parallel_envs,))) * self.dirichlet_e)
+```
+### Saving/Retrieving Root Node State
+Upon reaching a leaf node, we'll need to return to the root node to begin traversing the tree again. The simplest way to do this is to cache the root state. All TurboZero Envs implement `save_node()` and `load_node(env_ids)`, which we use to save and load the root node as needed during MCTS.
+```python
+self.save_node
+```
+
+
+
+
+
+
+
 
 We'll also allocate a few helper tensors to let us execute common indexing operations:
 ```python
