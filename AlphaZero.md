@@ -5,7 +5,7 @@ I'd also recommend [this primer on Monte Carlo Tree Search](https://web.archive.
 
 These papers and articles focus on single-process AlphaZero, where state is maintained for a single instance of MCTS and a single environment. There have been numerous attempts to optimize and parallelize MCTS and AlphaZero, such as collecting batches of states within a single process prior to model inference, or distributing episode collecting across many processes (this is what was done in the AlphaZero paper, with 5000 TPUs!). Both techniques provide effective ways to scale up AlphaZero, but neither effectively take full advantage of the GPUs/TPUs already being used for model inference, as the MCTS algorithm and environment logic are both still computed with the CPU. Instead of process-based parallelism, this project uses *vectorization* to parallelize environment logic, MCTS, and model inference without data ever leaving the GPU! By encoding environment and MCTS state as multi-dimensional matrices and implementing all operations as matrix operations, every element of the AlphaZero algorithm is vectorized, meaning that instead of being constrained by CPU/GPU instances, processes, and memory, we are instead constrained by GPU memory and throughput. This means the TurboZero implementation can collect episodes and train much, much quicker than traditional implementations by vectorizing across thousands of environments and MCTS instances at once, performing each step of simulation, search, and inference across all instances at once.
 
-Rather than try to explain the vectorized implementation in broad strokes, it'll be easier to walk through it line-by-line, explaining as we go. If you'd like to follow along, the source code can be found [here](
+Rather than try to explain the vectorized implementation in broad strokes, it'll be easier to walk through it line-by-line, explaining as we go. If you'd like to follow along, the source code can be found [here](https://github.com/lowrollr/turbozero/blob/main/core/algorithms/mcts.py).
 
 # Implementation Details
 
@@ -17,7 +17,44 @@ Recall that Monte Carlo Tree Search maintains $Q(S)$, $N(S)$, $W(S)$, and $P(S)$
 
 $Q(s) = \frac{W(s)}{N(s)}$
 
-so we can just maintain tensors for $Q(S)$, $N(S)$, $W(S)$, and $P(S)$
+so we can just maintain tensors for $N(S)$, $W(S)$, and $P(S)$:
+
+```python
+# garbage node + root node + other nodes
+self.total_slots = 2 + self.max_nodes 
+self.p_vals = torch.zeros(
+    (self.parallel_envs, self.total_slots, self.policy_size),
+    dtype=torch.float32,
+    device=self.device,
+    requires_grad=False
+)
+
+self.n_vals = torch.zeros(
+    (self.parallel_envs, self.total_slots, self.policy_size),
+    dtype=torch.long,
+    device=self.device,
+    requires_grad=False
+)
+
+self.w_vals = torch.zeros(
+    (self.parallel_envs, self.total_slots, self.policy_size),
+    dtype=torch.float32,
+    device=self.device,
+    requires_grad=False
+)
+```
+Each of the tensors will be of shape $(N, M, A)$, where $N$ is the number of parallel environments, $M$ is the maximum number of nodes, and $A$ is the size of the (flattened) environment action space. You can just think of $A$ as the quantity of all of the discrete actions that could possibly ever be taken in an environment. We store data for explored nodes in each environment along the 1st dimension, e.g.
+```python
+self.p_vals[0,1,15] 
+```
+yields the p-value for action_id = 15, node_id = 1, environment_index = 0.
+
+
+You'll notice we allocate an extra node index (1st-dim) at index 0. We use this as a garbage index and do not store any data here. It gives us a few tricks later on.
+
+
+
+
 
 
 
