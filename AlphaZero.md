@@ -5,10 +5,11 @@ I'd also recommend [this primer on Monte Carlo Tree Search](https://web.archive.
 
 These papers and articles focus on single-process AlphaZero, where state is maintained for a single instance of MCTS and a single environment. There have been numerous attempts to optimize and parallelize MCTS and AlphaZero, such as collecting batches of states within a single process prior to model inference, or distributing episode collecting across many processes (this is what was done in the AlphaZero paper, with 5000 TPUs!). Both techniques provide effective ways to scale up AlphaZero, but neither effectively take full advantage of the GPUs/TPUs already being used for model inference, as the MCTS algorithm and environment logic are both still computed with the CPU. Instead of process-based parallelism, this project uses *vectorization* to parallelize environment logic, MCTS, and model inference without data ever leaving the GPU! By encoding environment and MCTS state as multi-dimensional matrices and implementing all operations as matrix operations, every element of the AlphaZero algorithm is vectorized, meaning that instead of being constrained by CPU/GPU instances, processes, and memory, we are instead constrained by GPU memory and throughput. This means the TurboZero implementation can collect episodes and train much, much quicker than traditional implementations by vectorizing across thousands of environments and MCTS instances at once, performing each step of simulation, search, and inference across all instances at once.
 
-Rather than try to explain the vectorized implementation in broad strokes, it'll be easier to walk through it line-by-line, explaining as we go. If you'd like to follow along, the source code can be found [here](https://github.com/lowrollr/turbozero/blob/main/core/algorithms/mcts.py).
+
 
 # Implementation Details
-
+Rather than try to explain the vectorized implementation in broad strokes, it'll be easier to walk through it line-by-line, explaining as we go. If you'd like to follow along, the source code can be found [here](https://github.com/lowrollr/turbozero/blob/main/core/algorithms/mcts.py).
+## State
 First, let's set up a way to maintain state. We'll do so with a few PyTorch tensors.
 
 Most tensors we create will have a 0th-dimension of size *N*, where *N* is the number of environments. All tensors maintaining state in this implementation will follow the same pattern.
@@ -47,10 +48,95 @@ Each of the tensors will be of shape $(N, M, A)$, where $N$ is the number of par
 ```python
 self.p_vals[0,1,15] 
 ```
-yields the p-value for action_id = 15, node_id = 1, environment_index = 0.
+yields the p-value for action_id = 15, node_id = 1, environment_index = 0. You'll notice we allocate an extra node index (1st-dim) at index 0. We use this as a garbage index and do not store any data here. It gives us a few tricks later on.
+
+In order to keep track of the current node id for each instance of MCTS, we can use a one-dimensional tensor:
+```python
+self.cur_nodes = torch.ones(
+     (self.parallel_envs,), 
+     dtype=torch.int64, 
+     device=self.device, 
+     requires_grad=False
+) 
+```
+
+Next, we need a way to map an action taken at a given node to the corresponding child node id. We can do that with a similarly sized tensor:
+```python
+self.next_idx = torch.zeros(
+    (self.parallel_envs, self.total_slots, self.policy_size),
+    dtype=torch.long,
+    device=self.device,
+    requires_grad=False
+)
+```
+There are a few more components to state that we'll touch on as they come up, but we have enough pieces to begin explaining the algorithm itself. 
+
+# MCTS Iteration
+Recall that in AlphaZero, MCTS will run for a fixed number of iterations per state evaluation, where each iteration traverses from the root until an unvisited node is encountered, which is then added to the tree. Parameterizing MCTS by its number of iterations is useful in single-process applications, it's simple and grokkable. 
+
+In our vectorized implementations, this gets a bit trickier. A single traditional MCTS iteration from root to leaf traverses a variable number of edges, depending on the state of the evaluator, environment, and search tree. This means that the computation required to execute a single MCTS iteration across many environments could vary greatly from environment to environment, which is something we'd like to avoid in a vectorized implementation. Instead, we'd like to apply the same operations to each environment in parallel, and apply the same quantity of total operations to each environment. 
+
+To achieve this, instead of defining an MCTS iteration as traversing from a root to a leaf, we instead define an iteration as traversing a single edge: we give an MCTS evaluator a budget of edges to travel along. As you'll see, traversing an edge requires a set of fixed operations, meaning that we can apply the same operations to each environment and search tree, regardless of state. 
+
+So our psuedo-code for *traversal-budgeted* MCTS looks something like:
+
+$$
+for 1..num_iterations do
+
+$$
 
 
-You'll notice we allocate an extra node index (1st-dim) at index 0. We use this as a garbage index and do not store any data here. It gives us a few tricks later on.
+
+such that:
+```python
+self.next_idx[3,2,8] 
+```
+gives the child node_id when action_id = 8 is taken at node_id=2, in environment_id=3.
+
+We'll also allocate a few helper tensors to let us execute common indexing operations:
+```python
+self.env_indices = torch.arange(self.parallel_envs, dtype=torch.int64, device=self.device, requires_grad=False)
+self.env_indices_expnd = self.env_indices.view(-1, 1)
+self.slots_aranged = torch.arange(self.total_slots, dtype=torch.int64, device=self.device, requires_grad=False)
+```
+
+Next, we need to maintain a few tensors for the purpose of backpropagation. 
+```python
+self.actions = torch.zeros(
+    (self.parallel_envs, self.max_nodes), 
+    dtype=torch.int64, 
+    device=self.device, 
+    requires_grad=False
+)
+self.visits = torch.zeros(
+    (self.parallel_envs, self.max_nodes),
+    dtype=torch.int64, 
+    device=self.device, 
+    requires_grad=False
+)
+```
+`self.actions` will track the actions taken on the current path from the root, and `self.visits` will track the node ids visited. Maintaining these tensors lets us perform backpropagation across all environments in a single operation rather than doing so iteratively.
+
+We allocate `self.next_empty` of shape $(N, M)$, which will track the next empty node slot for each environment:
+```python
+self.next_empty = torch.full_like(
+    self.env_indices, 
+    2, # initialize to 2, 0th index is garbage, 1st index is root
+    dtype=torch.int64, 
+    device=self.device, 
+    requires_grad=False
+)
+```
+`self.depths` (shape $N$) will track the current depth from the root. 
+```python
+self.depths = torch.ones(
+    (self.parallel_envs,), 
+    dtype=torch.int64, 
+    device=self.device, 
+    requires_grad=False
+)
+```
+Finally, we create `self.
 
 
 
@@ -73,9 +159,6 @@ Adding Dirichlet Noise:
 
 $P_{n}(S) = (P(S) * (1-d_{e})) + (Dirichlet(d_{a}) * d_{e})$
 
-
-# Implementation Details 
-## One Iteration
 
 ## A Note on Determinism
 
