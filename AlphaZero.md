@@ -101,6 +101,7 @@ There are a few things to take care of before we start building a tree:
    * get policy for root node
    * apply Dirichlet noise to the policy
    * save the root node state
+   
 This is done with the following code:
 ```python
     self.reset_search()
@@ -149,6 +150,16 @@ We perform this operation and store the noisy distribution with:
 self.p_vals[self.env_indices, self.cur_nodes] = \
 	    (torch.softmax(policy_logits, dim=1) * (1 - self.dirichlet_e)) \
         + (self.dirilecht.rsample(torch.Size((self.parallel_envs,))) * self.dirichlet_e)
+```
+`self.dirichlet` is initialized like this:
+```python
+self.dirilecht = torch.distributions.dirichlet.Dirichlet(torch.full(
+	(self.policy_size,), 
+	self.dirichlet_a, 
+	device=self.device, 
+	dtype=torch.float32, 
+	requires_grad=False)
+)
 ```
 ### Saving/Retrieving Root Node State
 Upon reaching a leaf node, we'll need to return to the root node to begin traversing the tree again. The simplest way to do this is to cache the root state. All TurboZero Envs implement `save_node()` and `load_node(env_ids)`, which we use to save and load the root node as needed during MCTS.
@@ -212,7 +223,7 @@ self.cur_nodes *=  ~is_leaf
 self.cur_nodes += is_leaf
 ```
 ### Choosing Actions 
-Recall that AlphaZero uses a variant of the PUCT (Polynomial Upper Confidence Trees) algorithm to choose which action a_{t} to explore, which is given as follows:
+Recall that AlphaZero uses a variant of the PUCT (Polynomial Upper Confidence Trees) algorithm to choose which action $a_{t}$ to explore, which is given as follows:
 
 $Q(s, a) = \frac{W(s,a)}{N(s,a)}$
 
@@ -220,7 +231,7 @@ $U(s,a) = c_{puct}P(s,a)\frac{\sqrt{\sum_{b}{N(s,b)}}}{1+N(s,a)}$
 
 $a_{t} = argmax_{a}(Q(s,a) + U(s,a))$
 
-where $N(s,a), P(s,a), W(s,a)$ are $N, P, W$ values for an action $a$ taken in state $s$, and $c_{puct}$ is a constant hyperparameter. 
+where $N(s,a), P(s,a), W(s,a)$ are $N, P, W$ values for an action $a$ taken in state $s$, and $c_{puct}$ is a constant hyperparameter. This algorithm tends to initially prefer high probability $P$ actions
 
 This is fairly trivial to implement in a vectorized fashion:
 ```python
@@ -238,9 +249,91 @@ def choose_action(self) -> torch.Tensor:
 						(self.very_positive_value * (~legal_actions))
 	return  rand_argmax_2d(legal_puct_scores).flatten()
 ```
-First, we extract the $N$-values (visit counts) for the current node across each of the environment instances.
+First, we extract the $N$-values (visit counts) for the current node across each of the environment instances:
+```python
+visits = self.n_vals[self.env_indices, self.cur_nodes]
+```
+Next, $Q(S)$ is calculated. To avoid division by zero, $Q(S)$ where $N(S) > 0$ is set to
+ $Q(S) = \frac{W(S)}{N(S)}$
+while $Q(S)$ where $N(S) =0$ is set to a large value. In practice, this will cause unexplored child nodes to be visited before any already-explored child node is re-visited.
+```python
+zero_visits = (visits == 0)
+visits_augmented = visits + zero_visits
+q_values = self.w_vals[self.env_indices, self.cur_nodes] / visits_augmented
+q_values += self.very_positive_value * zero_visits
+```
+Next, we calculate $U(S)$ for each action per its formula:
 
+$U(s,a) = c_{puct}P(s,a)\frac{\sqrt{\sum_{b}{N(s,b)}}}{1+N(s,a)}$
 
+and get scores for each action, given by:
+
+$Q(s,a) + U(s,a)$
+```python
+n_sum = visits.sum(dim=1, keepdim=True)
+probs = self.p_vals[self.env_indices, self.cur_nodes]
+puct_scores = q_values + (self.puct_coeff * probs * torch.sqrt(n_sum +  1) / (1 + visits))
+```
+And finally, we zero out any illegal actions, so that they are not chosen. We add a small $\epsilon$ value (1e-8) to each legal action in order to ensure that legal actions always have a higher value than illegal actions.
+```python
+legal_actions =  self.env.get_legal_actions()
+legal_puct_scores = (puct_scores * legal_actions) + (self.epslion * legal_actions)
+```
+Finally, we choose the legal action in each environment instance with the highest puct score, non-deterministicly breaking ties.
+```python
+return rand_argmax_2d(legal_puct_scores).flatten()
+```
+```python
+def rand_argmax_2d(values):
+	inds = values == values.max(dim=1, keepdim=True).values
+	return torch.multinomial(inds.float(), 1)
+```
+### Taking the Actions
+Back to evaluation, we return the chosen actions and apply them to the environments. This will update each environment's internal state.
+```python
+actions = self.choose_action()
+self.env.step(actions)
+```
+### Create New Nodes
+Within a parent node, we use an action id to index into various pieces of information for a direct child node ($P$-value, $W$-value, etc.). To access the child's children, we must visit the child's master index, which can be looked up by mapping the action representing the edge from the parent to the child -- to its master index.
+
+We can check if the child node has already been mapped to a master index via:
+```python
+master_action_indices = self.next_idx[self.env_indices, self.cur_nodes, actions]
+```
+if it hasn't yet been mapped and is unvisited, its value in `next_idx` will be 0:
+```python
+unvisited = master_action_indices ==  0
+```
+Next, we need to make sure that we haven't already run out of space for new nodes. During initializing, `self.next_empty` is created, which tracks the next empty master index for each environment:
+```python
+self.next_empty = torch.full_like(
+    self.env_indices, 
+    2, # initialize to 2, 0th index is garbage, 1st index is root
+    dtype=torch.int64, 
+    device=self.device, 
+    requires_grad=False
+)
+```
+We go out of bounds if:
+* Space for a new node is needed
+* next_empty > total # of slots
+
+So we check if we stay in-bounds via:
+```python
+in_bounds = ~((self.next_empty >= self.total_slots) & unvisited)
+```
+Then, if the next node is unvisited, we assign it a new master index, if there's space, and update `next_empty`:
+```python
+master_action_indices += self.next_empty * in_bounds * unvisited
+self.next_empty += 1 * in_bounds * unvisited
+```
+Note that for instances where the master index has already been assigned (i.e. the node has already been visited), these operations have no effect. Next, we update `self.next_idx` to reflect any newly assigned master indices.
+```python
+self.next_idx[self.env_indices, self.cur_nodes, actions] = master_action_indices
+```
+
+and update `self.visits` and self.actions
 
 We'll also allocate a few helper tensors to let us execute common indexing operations:
 ```python
@@ -267,15 +360,7 @@ self.visits = torch.zeros(
 `self.actions` will track the actions taken on the current path from the root, and `self.visits` will track the node ids visited. Maintaining these tensors lets us perform backpropagation across all environments in a single operation rather than doing so iteratively.
 
 We allocate `self.next_empty` of shape $(N, M)$, which will track the next empty node slot for each environment:
-```python
-self.next_empty = torch.full_like(
-    self.env_indices, 
-    2, # initialize to 2, 0th index is garbage, 1st index is root
-    dtype=torch.int64, 
-    device=self.device, 
-    requires_grad=False
-)
-```
+
 `self.depths` (shape $N$) will track the current depth from the root. 
 ```python
 self.depths = torch.ones(
@@ -285,29 +370,7 @@ self.depths = torch.ones(
     requires_grad=False
 )
 ```
-Finally, we create `self.
-
-
-
-
-
-
-
-
-Puct formula:
-
-
-
-
-
-Choose an action with:
-
-
-
-Adding Dirichlet Noise:
-
-$P_{n}(S) = (P(S) * (1-d_{e})) + (Dirichlet(d_{a}) * d_{e})$
-
+Finally, we create `self.`
 
 ## A Note on Determinism
 
