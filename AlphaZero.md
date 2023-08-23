@@ -155,8 +155,62 @@ Upon reaching a leaf node, we'll need to return to the root node to begin traver
 ```python
 self.save_node
 ```
+We also keep track of the current player id at the root node for purposes of reward assignment later on:
+```python
+cur_players = self.env.cur_players.clone()
+```
+Now we're ready to jump into the code for a single iteration (remember: this means edge traversal. We can break an edge traversal down into a few main steps:
+1. Choose an action to take for each environment
+2. Take those actions
+3. If the resultant state is a leaf node, give it a new id and tell the parent where to find it
+4. Evaluate the new state
+5. Propagate rewards back along the traversal from root to leaf if this node is a leaf node
+6. Update MCTS state tensors
+7. Return the to root if we've reached a leaf
 
-
+The full code for one full iteration looks like this, we will break each piece down:
+```python
+# STEP 1 (Choose an action to take for each environment)
+actions = self.choose_action()
+# STEP 2 (Take those actions)
+self.env.step(actions)
+master_action_indices =  self.next_idx[self.env_indices, self.cur_nodes, actions]
+# STEP 3 (If the resultant state is a leaf node, give it a new id and tell the parent where to find it)
+unvisited = master_action_indices ==  0
+in_bounds = ~((self.next_empty >= self.total_slots) & unvisited)
+master_action_indices += self.next_empty * in_bounds * unvisited
+self.next_empty += 1 * in_bounds * unvisited
+self.next_idx[self.env_indices, self.cur_nodes, actions] = master_action_indices
+self.visits[self.env_indices, self.depths] = master_action_indices
+self.actions[self.env_indices, self.depths - 1] = actions
+self.parents[self.env_indices, master_action_indices] =  self.cur_nodes
+self.cur_nodes = master_action_indices
+# STEP 4 (Evaluate the new state)
+with torch.no_grad():
+	policy_logits, values =  evaluation_fn(self.env)
+self.p_vals[self.env_indices, self.cur_nodes] = torch.softmax(policy_logits, dim=1)
+# STEP 5 (Propagate rewards back along the traversal from root to leaf if this node is a leaf node)
+terminated =  self.env.is_terminal()
+rewards = (self.env.get_rewards() * terminated) + (values.view(-1) *  ~terminated)
+rewards = (rewards * (cur_players ==  self.env.cur_players)) + ((1-rewards) * (cur_players !=  self.env.cur_players))
+rewards.unsqueeze_(1)
+is_leaf = unvisited | terminated
+valid = torch.roll(self.visits,  -1,  1) >  0
+valid[:,-1] =  0
+leaf_inc = valid * is_leaf.long().view(-1,  1)
+self.n_vals[self.env_indices_expnd, self.visits, self.actions] += leaf_inc
+self.w_vals[self.env_indices_expnd, self.visits, self.actions] += (rewards * leaf_inc *  self.reward_indices) + ((1-rewards) * leaf_inc *  ~self.reward_indices)
+# STEP 6 (Update MCTS state tensors)
+self.depths *=  ~is_leaf
+self.depths +=  1
+self.max_depths = torch.max(self.max_depths,  self.depths)
+self.visits[:, 1:] *=  ~is_leaf.view(-1,  1)
+self.actions *=  ~is_leaf.view(-1,  1)
+# STEP 7 (Return the to root if we've reached a leaf)
+self.env.load_node(is_leaf, saved)
+self.cur_nodes *=  ~is_leaf
+self.cur_nodes += is_leaf
+```
 
 
 
