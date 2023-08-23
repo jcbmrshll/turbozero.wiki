@@ -404,6 +404,97 @@ We'd actually like to have the rewards from the perspective of the player who's 
 rewards = (rewards * (cur_players == self.env.cur_players)) \
           + ((1-rewards) * (cur_players != self.env.cur_players))
 ```
+Next, for all leaf (or terminated) nodes, we'd like to increment the $N$ and $W$ values for all nodes visited on our path from root to leaf.
+`self.actions` and `self.visits` already hold these indices, so all that's left to do is properly index into `self.n_vals` and `self.w_vals`.
+```python
+is_leaf = unvisited | terminated
+valid = torch.roll(self.visits, -1, 1) > 0
+valid[:,-1] = 0
+leaf_inc = valid * is_leaf.long().view(-1,  1)
+self.n_vals[self.env_indices_expnd, self.visits, self.actions] += leaf_inc
+```
+To increment $W$ values, we need to make sure rewards reflect the current player's perspective at each node along the path. We initialize a tensor `self.reward_indices`:
+```python
+self.reward_indices =  self.build_reward_indices(env.num_players)
+```
+```python
+def build_reward_indices(self, num_players: int) -> torch.Tensor:
+	num_repeats = math.ceil(self.max_nodes / num_players)
+	return torch.tensor([1] + [0] * (num_players - 1), dtype=torch.bool, device=self.device).repeat(num_repeats)[:self.max_nodes].view(1,  -1)
+```
+which holds a boolean tensor whose indices reflect which nodes along the path from root to leaf should have their rewards flipped. This works well for single and two-player environments but may need to be adjusted/modified for environments with more than two players.
+
+We use this mask to flip the rewards along the traversal path accordingly.
+```python
+self.w_vals[self.env_indices_expnd, self.visits, self.actions] += (rewards * leaf_inc * self.reward_indices) + ((1-rewards) * leaf_inc * ~self.reward_indices)
+```
+Keep in mind that we are only back propagating values in envs that have reached a leaf/terminal node! These operations do nothing for instances where the current node is not terminal or a leaf.
+
+### Other State Updates
+Now that we've run backpropagation for any leaf nodes encountered, it's time to update our other state tensors.
+
+First, we'll increment depths to reflect having traveled 1 node further, and reset it to 1 if we've reached a leaf node:
+```python
+self.depths *=  ~is_leaf
+self.depths +=  1
+self.max_depths = torch.max(self.max_depths, self.depths)
+```
+(we maintain `self.max_depths` for persisting subtrees)
+
+Similarly, we reset `self.actions` and `self.visits` if a leaf/terminal state has been reached:
+```python
+self.visits[:, 1:] *= ~is_leaf.view(-1, 1)
+self.actions *= ~is_leaf.view(-1, 1)
+```
+(leaf states will be multiplied by zero!)
+
+### Returning to the Root Node
+The final step of one iteration is resetting `self.cur_nodes` to the root node (index = 1) for any leaf nodes:
+```python
+self.env.load_node(is_leaf, saved)
+self.cur_nodes *=  ~is_leaf
+self.cur_nodes += is_leaf
+```
+We use `env.load_node` to load the environment state that we cached earlier!
+
+### Final Evaluation
+Once we've completed the specified number of iterations, we need to return the final policy distribution and evaluation.
+
+The policy distribution is simply $N(root)$. 
+
+The evaluation can be interpreted to be $argmax_{a}(Q(root, a))$, which is how I implement it. This value isn't actually used for any computation or training, but it's nice to have an evaluation for debugging and demonstrative purposes. We train the neural network by comparing the initial root evaluation to the final game reward, rather than use an evaluation obtained via MCTS. 
+```python
+# return to the root node
+self.cur_nodes.fill_(1)
+# reload all envs to the root node
+self.env.load_node(self.cur_nodes.bool(), saved)
+# self.cur_nodes.bool() is a tensor filled with ones, so we reload every environment
+# return visited counts at the root node
+max_inds = self.n_vals[self.env_indices, self.cur_nodes].argmax(dim=1)
+max_q_vals = self.w_vals[self.env_indices, self.cur_nodes, max_inds] /  self.n_vals[self.env_indices, self.cur_nodes, max_inds]
+return  self.n_vals[self.env_indices, self.cur_nodes], max_q_vals
+```
+We just made it though every line of an MCTS evaluation! You can see the full source code here: [mcts.py](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/mcts.py#L158)
+
+AlphaZero itself is configured to sample from this policy distribution, with a temperature parameter $\tau$ applied:
+
+$P_{f}(S) = P(S)^{1/\tau}$
+
+This is a hyperparameter that can be adjusted. A value of 1.0 has no effect on the distribution. Values smaller than 1.0 will make it more high-probability nodes more likely to be selected, while values larger than 1.0 will soften the probabilities s.t. all probabilities are closer together. Setting $\tau$ to a very small value is effectively the same as $argmax$.
+
+```python
+def choose_actions(self, visits: torch.Tensor) -> torch.Tensor:
+	if self.config.temperature > 0:
+		return torch.multinomial(
+			torch.pow(visits, 1/self.config.temperature), 
+			1, 	
+			replacement=True
+		).flatten()
+	else:
+		return rand_argmax_2d(visits).flatten()
+```
+(from [alphazero.py](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/alphazero.py#L22))
+
 
 
 
