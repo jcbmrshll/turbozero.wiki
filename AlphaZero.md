@@ -495,6 +495,70 @@ def choose_actions(self, visits: torch.Tensor) -> torch.Tensor:
 ```
 (from [alphazero.py](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/alphazero.py#L22))
 
+## Persisting MCTS Subtrees
+One of the main contributions of this project is a vectorized implementation of MCTS that supports persisting subtrees. I am not aware of another implementation that does this. 
+
+DeepMind's [mctx](https://github.com/deepmind/mctx) omits this feature, because it has more of a focus on model-free algorithms like *MuZero*. *MuZero* can freely discard search trees after MCTS iteration -- as each search tree node is represented by an approximation of the actual state rather than the state itself. As soon as an action is taken the true next state is available, which makes saving subtrees unnessecary.
+
+With AlphaZero, we know the true state throughout the entire search process, so holding onto the relevant subtree after taking an action is very useful, and lets us avoid repeating a lot of work, which improves the performance of the algorithm by allowing it to visit new states rather than re-visit old ones.
+
+Subtrees are persisted using the following two functions, which I'll explain line-by-line:
+```python
+def propogate_root_subtrees(self):
+	self.subtrees.zero_()
+	self.subtrees += self.slots_aranged
+	self.parents[:, 0] =  0
+	for _ in range(self.max_depths.max() + 1):
+		parent_subtrees = self.subtrees[self.env_indices_expnd, self.parents]
+		self.subtrees = (parent_subtrees * (parent_subtrees >  1)) + (self.subtrees * (parent_subtrees <= 1))
+
+def load_subtree(self, actions: torch.Tensor):
+	self.propogate_root_subtrees()
+	
+	subtree_master_indices = self.next_idx[self.env_indices, 1, actions]
+	is_real = subtree_master_indices >  1
+	new_nodes = (self.subtrees == subtree_master_indices.view(-1,  1))
+	
+	translation = new_nodes * is_real.view(-1,  1) * new_nodes.long().cumsum(dim=1)
+	
+	old_subtree_idxs =  self.slots_aranged * new_nodes
+	self.next_empty = torch.amax(translation, dim=1) +  1
+	self.next_empty.clamp_(min=2)
+	erase =  self.slots_aranged * (self.slots_aranged >= self.next_empty.view(-1,  1))
+	
+	self.w_vals[self.env_indices_expnd, translation] = self.w_vals[self.env_indices_expnd, old_subtree_idxs]
+	self.w_vals[self.env_indices_expnd, erase] =  0
+	
+	self.n_vals[self.env_indices_expnd, translation] = self.n_vals[self.env_indices_expnd, old_subtree_idxs]
+	self.n_vals[self.env_indices_expnd, erase] = 0
+	
+	self.p_vals[self.env_indices_expnd, translation] = self.p_vals[self.env_indices_expnd, old_subtree_idxs]
+	self.p_vals[self.env_indices_expnd, erase] = 0
+	
+	self.next_idx[self.env_indices_expnd, translation] = translation[self.env_indices.view(-1, 1, 1), self.next_idx]
+	self.next_idx[self.env_indices_expnd, erase] = 0
+
+	self.parents[self.env_indices_expnd, translation] = translation[self.env_indices_expnd, self.parents]
+	self.parents[self.env_indices_expnd, erase] = 0
+
+	self.max_depths -=  1
+	self.max_depths.clamp_(min=1)
+```
+We can divide persisting subtrees into a few steps:
+1. Assign each node to a root subtree
+2. Re-index subtree nodes
+3. Copy data to new node indices
+4. Erase any other data that's left
+5. Adjust MCTS state tensors
+
+### Assigning Nodes to Root Subtrees
+### Re-indexing Subtree Nodes
+### Copying data to New Node Indices
+### Erasing Extra Data
+### Adjusting MCTS State
+
+
+
 
 
 
