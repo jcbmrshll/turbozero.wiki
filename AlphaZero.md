@@ -72,7 +72,31 @@ such that:
 self.next_idx[3,2,8] 
 ```
 gives the child node_id when action_id = 8 is taken at node_id=2, in environment_id=3.
-There are a few more components to state that we'll touch on as they come up, but we have enough pieces to begin explaining the algorithm itself. 
+
+We also need to maintain a few tensors for the purpose of backpropagation. 
+```python
+self.actions = torch.zeros(
+    (self.parallel_envs, self.max_nodes), 
+    dtype=torch.int64, 
+    device=self.device, 
+    requires_grad=False
+)
+self.visits = torch.zeros(
+    (self.parallel_envs, self.max_nodes),
+    dtype=torch.int64, 
+    device=self.device, 
+    requires_grad=False
+)
+```
+`self.actions` will track the actions taken on the current path from the root, and `self.visits` will track the node ids visited. Maintaining these tensors lets us perform backpropagation across all environments in a single operation rather than doing so iteratively.
+
+Finally, we also allocate a few helper tensors to let us execute common indexing operations:
+```python
+self.env_indices = torch.arange(self.parallel_envs, dtype=torch.int64, device=self.device, requires_grad=False)
+self.env_indices_expnd = self.env_indices.view(-1, 1)
+self.slots_aranged = torch.arange(self.total_slots, dtype=torch.int64, device=self.device, requires_grad=False)
+```
+There are actually a few more components to state that we'll touch on as they come up, but we have enough pieces to begin explaining the algorithm itself. 
 
 ## MCTS Iteration
 Recall that in AlphaZero, MCTS will run for a fixed number of iterations per state evaluation, where each iteration traverses from the root until an unvisited node is encountered, which is then added to the tree. Parameterizing MCTS by its number of iterations is useful in single-process applications, it's simple and grokkable. 
@@ -305,7 +329,7 @@ if it hasn't yet been mapped and is unvisited, its value in `next_idx` will be 0
 ```python
 unvisited = master_action_indices ==  0
 ```
-Next, we need to make sure that we haven't already run out of space for new nodes. During initializing, `self.next_empty` is created, which tracks the next empty master index for each environment:
+Next, we need to make sure that we haven't already run out of space for new nodes. During initialization, `self.next_empty` is allocated with shape $(N, M)$, which will track the next empty node slot for each environment:
 ```python
 self.next_empty = torch.full_like(
     self.env_indices, 
@@ -332,36 +356,7 @@ Note that for instances where the master index has already been assigned (i.e. t
 ```python
 self.next_idx[self.env_indices, self.cur_nodes, actions] = master_action_indices
 ```
-
-and update `self.visits` and self.actions
-
-We'll also allocate a few helper tensors to let us execute common indexing operations:
-```python
-self.env_indices = torch.arange(self.parallel_envs, dtype=torch.int64, device=self.device, requires_grad=False)
-self.env_indices_expnd = self.env_indices.view(-1, 1)
-self.slots_aranged = torch.arange(self.total_slots, dtype=torch.int64, device=self.device, requires_grad=False)
-```
-
-Next, we need to maintain a few tensors for the purpose of backpropagation. 
-```python
-self.actions = torch.zeros(
-    (self.parallel_envs, self.max_nodes), 
-    dtype=torch.int64, 
-    device=self.device, 
-    requires_grad=False
-)
-self.visits = torch.zeros(
-    (self.parallel_envs, self.max_nodes),
-    dtype=torch.int64, 
-    device=self.device, 
-    requires_grad=False
-)
-```
-`self.actions` will track the actions taken on the current path from the root, and `self.visits` will track the node ids visited. Maintaining these tensors lets us perform backpropagation across all environments in a single operation rather than doing so iteratively.
-
-We allocate `self.next_empty` of shape $(N, M)$, which will track the next empty node slot for each environment:
-
-`self.depths` (shape $N$) will track the current depth from the root. 
+During initialization, `self.depths` is also initialized, which simply tracks the current depth from the root across each instance.
 ```python
 self.depths = torch.ones(
     (self.parallel_envs,), 
@@ -370,9 +365,47 @@ self.depths = torch.ones(
     requires_grad=False
 )
 ```
-Finally, we create `self.`
+We use this to add the traversed edges to `self.visits` and `self.actions` at the appropriate index:
+```python
+self.visits[self.env_indices, self.depths] = master_action_indices
+self.actions[self.env_indices, self.depths -  1] = actions
+```
+Finally, we update `self.parents` to store the mapping from parent back to child, and set `self.cur_nodes` to the new index.
+```python
+self.parents[self.env_indices, master_action_indices] = self.cur_nodes
+# cur nodes should now reflect the taken actions
+self.cur_nodes = master_action_indices
+``` 
+### Evaluating the new State
+Now we're ready to evaluate the new state. As we discussed, MCTS supports any kind of evaluation function, but the one we're using for AlphaZero will produce an approximate policy and state evaluation using a trained neural network:
+```python
+# get (policy distribution, evaluation) from evaluation function
+with torch.no_grad():
+	policy_logits, values =  evaluation_fn(self.env)
 
-## A Note on Determinism
+```
+The returned policy logits will not be normalized, so we'll need to pass them through a `softmax` prior to storing them:
+```python
+self.p_vals[self.env_indices, self.cur_nodes] = torch.softmax(policy_logits, dim=1)
+```
+### Backpropagation
+Now that we have an evaluation for the current state from our evaluation function, it's time to backpropagate values and update visits counts in whichever instances we have encountered a leaf node.
+
+The values propagated should be:
+* The final reward, if the environment is now terminated
+* The evaluation from the evaluation function, otherwise
+We'll assign these values to rewards:
+```python
+terminated = self.env.is_terminal()
+rewards = (self.env.get_rewards() * terminated) + (values.view(-1) * ~terminated)
+```
+We'd actually like to have the rewards from the perspective of the player who's turn it was at the root node, which we can achieve with:
+```python
+rewards = (rewards * (cur_players == self.env.cur_players)) \
+          + ((1-rewards) * (cur_players != self.env.cur_players))
+```
+
+
 
 # Parameters
 * `num_iters`: number of iterations/edges traversed before final evaluation
