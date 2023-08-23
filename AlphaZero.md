@@ -211,9 +211,34 @@ self.env.load_node(is_leaf, saved)
 self.cur_nodes *=  ~is_leaf
 self.cur_nodes += is_leaf
 ```
+### Choosing Actions 
+Recall that AlphaZero uses a variant of the PUCT (Polynomial Upper Confidence Trees) algorithm to choose which action a_{t} to explore, which is given as follows:
 
+$Q(s, a) = \frac{W(s,a)}{N(s,a)}$
 
+$U(s,a) = c_{puct}P(s,a)\frac{\sqrt{\sum_{b}{N(s,b)}}}{1+N(s,a)}$
 
+$a_{t} = argmax_{a}(Q(s,a) + U(s,a))$
+
+where $N(s,a), P(s,a), W(s,a)$ are $N, P, W$ values for an action $a$ taken in state $s$, and $c_{puct}$ is a constant hyperparameter. 
+
+This is fairly trivial to implement in a vectorized fashion:
+```python
+def choose_action(self) -> torch.Tensor:
+	visits = self.n_vals[self.env_indices, self.cur_nodes]
+	zero_visits = (visits ==  0)
+	visits_augmented = visits + zero_visits
+	q_values =  self.w_vals[self.env_indices, self.cur_nodes] / visits_augmented
+	q_values +=  self.very_positive_value * zero_visits
+	n_sum = visits.sum(dim=1, keepdim=True)
+	probs =  self.p_vals[self.env_indices, self.cur_nodes]
+	puct_scores = q_values * (self.puct_coeff * probs * torch.sqrt(n_sum + 1) / (1 + visits))
+	legal_actions =  self.env.get_legal_actions()
+	legal_puct_scores = (puct_scores * legal_actions) -\
+						(self.very_positive_value * (~legal_actions))
+	return  rand_argmax_2d(legal_puct_scores).flatten()
+```
+First, we extract the $N$-values (visit counts) for the current node across each of the environment instances.
 
 
 
@@ -271,13 +296,13 @@ Finally, we create `self.
 
 Puct formula:
 
-$U(s,a) = c_{puct}P(s,a)\frac{\sqrt{\sum_{b}{N(s,b)}}}{1+N(s,a)}$
+
 
 
 
 Choose an action with:
 
-$a_{t} = argmax(Q(s,a) + U(s,a))$
+
 
 Adding Dirichlet Noise:
 
