@@ -496,7 +496,7 @@ def choose_actions(self, visits: torch.Tensor) -> torch.Tensor:
 (from [alphazero.py](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/alphazero.py#L22))
 
 ## Persisting MCTS Subtrees
-One of the main contributions of this project is a vectorized implementation of MCTS that supports persisting subtrees. I am not aware of another implementation that does this. 
+One of the main contributions of this project is a vectorized implementation of MCTS that supports persisting subtrees. I am not aware of another implementation that has this feature.
 
 DeepMind's [mctx](https://github.com/deepmind/mctx) omits this feature, because it has more of a focus on model-free algorithms like *MuZero*. *MuZero* can freely discard search trees after MCTS iteration -- as each search tree node is represented by an approximation of the actual state rather than the state itself. As soon as an action is taken the true next state is available, which makes saving subtrees unnessecary.
 
@@ -552,13 +552,99 @@ We can divide persisting subtrees into a few steps:
 5. Adjust MCTS state tensors
 
 ### Assigning Nodes to Root Subtrees
+First, we need to figure out which root subtree each node in the search tree belongs to. We'd like the new tree to only include nodes contained within the subtree corresponding to a chosen action.
+
+We create `self.subtrees` (shape $N$ x $M$) to store the root subtree each node belongs to when MCTS is initialized.
+```python
+self.subtrees = torch.zeros(
+	(self.parallel_envs, self.total_slots), 
+	dtype=torch.long, 
+	device=self.device, 
+	requires_grad=False
+) # index by master id
+```
+First, we zero out each subtree, and set each node's subtree equal to its own ID.
+```python
+def propogate_root_subtrees(self):
+	self.subtrees.zero_()
+	self.subtrees += self.slots_aranged # node index value = node index
+	self.parents[:, 0] =  0
+```
+The plan is to iteratively set each node's subtree equal to its parent subtree, until all nodes subtrees are assigned one of the root node's children. We will have to do this at most $D$ times for each instance, where $D$ is the maximum depth of the tree. Fortunately, we saved this value for each MCTS instance in `self.max_depths` during MCTS iteration, We know how many times we'll need to iterate at most -- it's the maximum of `self.max_depths`, or `self.max_depths.max()`!
+
+```python
+for _ in range(self.max_depths.max() + 1):
+	parent_subtrees = self.subtrees[self.env_indices_expnd, self.parents]
+	self.subtrees = (parent_subtrees * (parent_subtrees > 1)) + \
+					(self.subtrees * (parent_subtrees <= 1))
+```
+For each of $D_{max}$ iterations, we set each node's subtree equal to its parent subtree, except in the case where its parent subtree is the root, so that we only collapse as far as the root's children. After we're done iterating, `self.subtrees` contains the immediate root subtree that each and every node belongs to.
+
 ### Re-indexing Subtree Nodes
+Next, we need to select the subtree root indices corresponding to each action taken in the environments. We can find these by accessing the action-node_id mapping of the current tree root node.
+```python
+subtree_master_indices = self.next_idx[self.env_indices, 1, actions]
+```
+In edge cases, it's possible the chosen action does not have a node assigned to it yet. We can check via:
+```python
+is_real = subtree_master_indices > 1
+```
+Then, we can filter nodes that are included in the action's subtree:
+```python
+new_nodes = (self.subtrees == subtree_master_indices.view(-1, 1))
+```
+This gives us a boolean tensor with `False` at indices of nodes not included in the subtree, and `True` at indices of nodes that do belong to the given subtree.
+
+Next, we'd like to compress the subtree nodes, such that they take up the first $T_{a}$ slots, where $T_{a}$ is the size of the subtree for the taken action. We can employ a trick using `torch.cumsum` to map a node's current index to its index *relative to the other subtree nodes*. It's a pretty slick line of code.
+```python
+translation = new_nodes * is_real.view(-1, 1) * new_nodes.long().cumsum(dim=1)
+```
+We can also create a filtered index containing current node ids for nodes in the subtree:
+```python
+old_subtree_idxs = self.slots_aranged * new_nodes
+```
 ### Copying data to New Node Indices
+Now we're ready to re-index all of the subtree node data. We need to re-index $W$, $N$ and $P$ values, the action-node_id mapping `self.next_idx`, and `self.parents`. We can actually achieve this with a single line of code:
+```python
+self.w_vals[self.env_indices_expnd, translation] = self.w_vals[self.env_indices_expnd, old_subtree_idxs]
+```
+We use the `translation` to index into each data tensor (in this case, $W$), and set this equal to the values at the current/old node indices of nodes in the subtreee. Any node not in the subtree will have an index of 0, which we have assigned to be a garbage index, letting us complete this operation elegantly in a single line!
+
+We can do the same for each of the other data tensors:
+```python
+self.n_vals[self.env_indices_expnd, translation] = self.n_vals[self.env_indices_expnd, old_subtree_idxs]
+self.p_vals[self.env_indices_expnd, translation] = self.p_vals[self.env_indices_expnd, old_subtree_idxs]
+self.parents[self.env_indices_expnd, translation] = translation[self.env_indices_expnd, self.parents]
+self.next_idx[self.env_indices_expnd, translation] = translation[self.env_indices.view(-1, 1, 1), self.next_idx]
+```
+`self.parents` and `self.next_idx` require a little more thought, see if you can figure out the ideas!
+
 ### Erasing Extra Data
+Now that the subtree data is in the correct location, any indices we haven't yet touched will contain old data, which we need to zero out. We just need to know where the new subtree ends for each MCTS instance, and then zero out the slice of data occurring after that index.
+We know that the new next empty tensor *should* be the maximum new index + 1:
+```python
+self.next_empty = torch.amax(translation, dim=1) + 1
+self.next_empty.clamp_(min=2)
+```
+I'm sure there is a way to use this tensor directly as an index to slice our desired data, but I'm not sure how. Instead, we can gather all the indices not in our subtree occurring after this value:
+```python
+erase = self.slots_aranged * (self.slots_aranged >= self.next_empty.view(-1, 1))
+```
+Then, just set these to 0!
+```python
+self.w_vals[self.env_indices_expnd, erase] = 0
+self.n_vals[self.env_indices_expnd, erase] = 0
+self.p_vals[self.env_indices_expnd, erase] = 0
+self.next_idx[self.env_indices_expnd, erase] = 0
+self.parents[self.env_indices_expnd, erase] = 0
+```
 ### Adjusting MCTS State
-
-
-
+State should now be in good shape, we've remapped all the subtree nodes and updated `self.next_empty`. All that's left to do is to update `self.max_depths`, which we can just decrease by 1 have height $h_{s} <= h_{root} - 1$. This is an approximation, since the highest subtree could have been in a branch that was pruned, but an upper bound is good enough for our purposes.
+```python
+self.max_depths -=  1
+self.max_depths.clamp_(min=1)
+```
+And that's it! This allows us to save lots of work by persisting subtrees from previous MCTS evaluations! You can view the full source code [here](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/mcts.py#L272).
 
 
 
@@ -568,3 +654,4 @@ We can divide persisting subtrees into a few steps:
 * `puct_coeff`: $c_{puct}$ in $U(s,a) = c_{puct}P(s,a)\frac{\sqrt{\sum_{b}{N(s,b)}}}{1+N(s,a)}$, higher values bias towards exploration instead of exploitation
 * `dirichlet_epsilon`: $d_{e}$ in $P_{n}(S) = (P(S) * (1-d_{e})) + (Dirichlet(d_{a}) * d_{e})$, proportion of root policy composed of Dirichlet noise
 * `dirichlet_alpha`: $d_{a}$ in $P_{n}(S) = (P(S) * (1-d_{e})) + (Dirichlet(d_{a}) * d_{e})$, magnitude of Dirichlet noise added to root policy
+* `temperature`: $\tau$ in $P_{f}(S) = P(S)^{1/\tau}$, adjusts policy sampling
