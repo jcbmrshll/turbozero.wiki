@@ -2,7 +2,7 @@ TurboZero trains a configurable Residual Neural Net with policy and value heads.
 
 TurboZero currently uses identical architecture to AlphaZero (depicted [here](https://medium.com/applied-data-science/alphago-zero-explained-in-one-diagram-365f5abf67e0)), with a few configurable parameters.
 
-# Configuration Parameters:
+# Configuration Parameters
 * `res_channels`: number of channels in each residual block
 * `res_blocks`: number of residual blocks
 * `kernel_size`: size ($n$x$n$) of each convolutional kernel in the residual blocks (recommend 3x3)
