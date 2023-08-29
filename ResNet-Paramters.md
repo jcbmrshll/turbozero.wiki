@@ -5,6 +5,6 @@ TurboZero currently uses identical architecture to AlphaZero (depicted [here](ht
 # Configuration Parameters
 * `res_channels`: number of channels in each residual block
 * `res_blocks`: number of residual blocks
-* `kernel_size`: size ($n$x$n$) of each convolutional kernel in the residual blocks (recommend 3x3)
+* `kernel_size`: size ($n$ x $n$) of each convolutional kernel in the residual blocks (recommend 3x3)
 * `value_fc_size`: size of final fully-connected layer in the value head
 * `value_output_activation`: activation function prior to value head output, supported options are [`relu`, `tanh`, `sigmoid`, `tanh0to1`]. The empty string may also be provided, which will result in no activation.
