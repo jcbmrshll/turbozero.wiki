@@ -135,7 +135,8 @@ This can be neatly done with the following code (bl_idx, br_idx, tl_idx, tr_idx 
 ```
 This approach would be crazy for a single-threaded application, and likely much slower than an algorithm a typical undergrad might come up with for a homework assignment. However, when we scale up to thousands of environments and take advantage of hardware-acceleration via GPUs, the speedups acheived with this vectorized approach are immense, as we can scale up at the cost of insignificant additional runtime. 
 
-[GRAPH OF SCALING GOES HERE!]
+![](https://github.com/lowrollr/turbozero/blob/main/misc/benchmark.png)
+
 
 (ok, no, GPUs do not allow you to scale infinitely, in my experience running this environment on an A100 operations per second begin to scale linearly between 10k and 20k parallel environments, ymmv)
 
