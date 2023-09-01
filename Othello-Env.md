@@ -138,8 +138,6 @@ This approach would be crazy for a single-threaded application, and likely much 
 ![](https://github.com/lowrollr/turbozero/blob/main/misc/benchmark.png)
 
 
-(ok, no, GPUs do not allow you to scale infinitely, in my experience running this environment on an A100 operations per second begin to scale linearly between 10k and 20k parallel environments, ymmv)
-
 ### Applying actions to the game state
  Great, we generated legal actions, and hopefully our algorithm picked some good ones. The next task is to apply those actions to the board, which mostly involves flipping the other player's captured pieces to the current player's color. Once again, we'd like to do this to matrix operations that we can apply to each and every board at once, no local conditional logic. Assuming we just checked for legal actions, we can actually re-use some of the work we've done before. 
 
