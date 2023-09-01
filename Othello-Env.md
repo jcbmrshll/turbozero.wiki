@@ -1,4 +1,4 @@
-
+(This page is unfinished)
 
 Othello, also called Reversi, is a turn-based, 2-player game, usually played on an 8x8 board. One player plays with black pieces, and the other with white pieces. The game can be boiled down to a few basic rules:
  * Players take turns, placing a single piece on the board.
