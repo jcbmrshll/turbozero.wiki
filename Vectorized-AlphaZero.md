@@ -151,11 +151,11 @@ This is done with the following code:
 The relevant parts of MCTS memory are reset using `self.reset_search()`, which is implemented as follows:
 ```python
 def reset_search(self) -> None:
-	self.depths.fill_(1)
-	self.cur_nodes.fill_(1)
-	self.visits.zero_()
-	self.visits[:, 0] =  1
-	self.actions.zero_()
+    self.depths.fill_(1)
+    self.cur_nodes.fill_(1)
+    self.visits.zero_()
+    self.visits[:, 0] =  1
+    self.actions.zero_()
 ```
 Since we begin iterating at the root node, depths are all reset to 1. Similarly cur_nodes is set equal to the root node_id (1), the visits tensor is cleared out save for the root node, and the actions tensor is cleared.
 
@@ -178,11 +178,11 @@ self.p_vals[self.env_indices, self.cur_nodes] = \
 `self.dirichlet` is initialized like this:
 ```python
 self.dirilecht = torch.distributions.dirichlet.Dirichlet(torch.full(
-	(self.policy_size,), 
-	self.dirichlet_a, 
-	device=self.device, 
-	dtype=torch.float32, 
-	requires_grad=False)
+    (self.policy_size,), 
+    self.dirichlet_a, 
+    device=self.device, 
+    dtype=torch.float32, 
+    requires_grad=False)
 )
 ```
 ### Saving/Retrieving Root Node State
@@ -261,30 +261,27 @@ This is fairly trivial to implement in a vectorized fashion:
 ```python
 def choose_action(self) -> torch.Tensor:
 	visits = self.n_vals[self.env_indices, self.cur_nodes]
-	zero_visits = (visits ==  0)
-	visits_augmented = visits + zero_visits
-	q_values =  self.w_vals[self.env_indices, self.cur_nodes] / visits_augmented
-	q_values +=  self.very_positive_value * zero_visits
-	n_sum = visits.sum(dim=1, keepdim=True)
-	probs =  self.p_vals[self.env_indices, self.cur_nodes]
-	puct_scores = q_values * (self.puct_coeff * probs * torch.sqrt(n_sum + 1) / (1 + visits))
-	legal_actions =  self.env.get_legal_actions()
-	legal_puct_scores = (puct_scores * legal_actions) -\
-						(self.very_positive_value * (~legal_actions))
-	return  rand_argmax_2d(legal_puct_scores).flatten()
+	zero_visits = (visits == 0)
+    visits_augmented = visits + zero_visits
+    q_values = self.w_vals[self.env_indices, self.cur_nodes] / visits_augmented
+    n_sum = visits.sum(dim=1, keepdim=True)
+    probs = self.p_vals[self.env_indices, self.cur_nodes]
+    puct_scores = q_values + (self.puct_coeff * probs * torch.sqrt(1 + n_sum) / (1 + visits))
+	puct_scores *= self.env.get_legal_actions()
+	return torch.argmax(puct_scores, dim=1)
 ```
 First, we extract the $N$-values (visit counts) for the current node across each of the environment instances:
 ```python
 visits = self.n_vals[self.env_indices, self.cur_nodes]
 ```
-Next, $Q(S)$ is calculated. To avoid division by zero, $Q(S)$ where $N(S) > 0$ is set to
+Next, $Q(S)$ is calculated. 
  $Q(S) = \frac{W(S)}{N(S)}$
-while $Q(S)$ where $N(S) =0$ is set to a large value. In practice, this will cause unexplored child nodes to be visited before any already-explored child node is re-visited.
+ 1 is added to any $N(S,a)$ where $N(S,a) = 0$ to avoid division by zero.
 ```python
+visits = self.n_vals[self.env_indices, self.cur_nodes]
 zero_visits = (visits == 0)
 visits_augmented = visits + zero_visits
 q_values = self.w_vals[self.env_indices, self.cur_nodes] / visits_augmented
-q_values += self.very_positive_value * zero_visits
 ```
 Next, we calculate $U(S)$ for each action per its formula:
 
@@ -294,23 +291,18 @@ and get scores for each action, given by:
 
 $Q(s,a) + U(s,a)$
 ```python
-n_sum = visits.sum(dim=1, keepdim=True)
-probs = self.p_vals[self.env_indices, self.cur_nodes]
-puct_scores = q_values + (self.puct_coeff * probs * torch.sqrt(n_sum +  1) / (1 + visits))
+n_sum = visits.sum(dim=1, keepdim=True) 
+probs = self.p_vals[self.env_indices, self.cur_nodes] 
+puct_scores = q_values + (self.puct_coeff * probs * torch.sqrt(1 + n_sum) / (1 + visits)) 
+
 ```
-And finally, we zero out any illegal actions, so that they are not chosen. We add a small $\epsilon$ value (1e-8) to each legal action in order to ensure that legal actions always have a higher value than illegal actions.
+Next, we zero out any illegal actions, so that they are not chosen. 
 ```python
-legal_actions =  self.env.get_legal_actions()
-legal_puct_scores = (puct_scores * legal_actions) + (self.epslion * legal_actions)
+puct_scores *= self.env.get_legal_actions()
 ```
-Finally, we choose the legal action in each environment instance with the highest puct score, non-deterministicly breaking ties.
+Finally, we choose the legal action in each environment instance with the highest puct score:
 ```python
-return rand_argmax_2d(legal_puct_scores).flatten()
-```
-```python
-def rand_argmax_2d(values):
-	inds = values == values.max(dim=1, keepdim=True).values
-	return torch.multinomial(inds.float(), 1)
+return torch.argmax(puct_scores, dim=1)
 ```
 ### Taking the Actions
 Back to evaluation, we return the chosen actions and apply them to the environments. This will update each environment's internal state.
@@ -368,7 +360,7 @@ self.depths = torch.ones(
 We use this to add the traversed edges to `self.visits` and `self.actions` at the appropriate index:
 ```python
 self.visits[self.env_indices, self.depths] = master_action_indices
-self.actions[self.env_indices, self.depths -  1] = actions
+self.actions[self.env_indices, self.depths - 1] = actions
 ```
 Finally, we update `self.parents` to store the mapping from parent back to child, and set `self.cur_nodes` to the new index.
 ```python
@@ -381,7 +373,7 @@ Now we're ready to evaluate the new state. As we discussed, MCTS supports any ki
 ```python
 # get (policy distribution, evaluation) from evaluation function
 with torch.no_grad():
-	policy_logits, values =  evaluation_fn(self.env)
+    policy_logits, values = evaluation_fn(self.env)
 
 ```
 The returned policy logits will not be normalized, so we'll need to pass them through a `softmax` prior to storing them:
@@ -402,7 +394,7 @@ rewards = (self.env.get_rewards() * terminated) + (values.view(-1) * ~terminated
 We'd actually like to have the rewards from the perspective of the player who's turn it was at the root node, which we can achieve with:
 ```python
 rewards = (rewards * (cur_players == self.env.cur_players)) \
-          + ((1-rewards) * (cur_players != self.env.cur_players))
+    + ((1-rewards) * (cur_players != self.env.cur_players))
 ```
 Next, for all leaf (or terminated) nodes, we'd like to increment the $N$ and $W$ values for all nodes visited on our path from root to leaf.
 `self.actions` and `self.visits` already hold these indices, so all that's left to do is properly index into `self.n_vals` and `self.w_vals`.
@@ -410,17 +402,17 @@ Next, for all leaf (or terminated) nodes, we'd like to increment the $N$ and $W$
 is_leaf = unvisited | terminated
 valid = torch.roll(self.visits, -1, 1) > 0
 valid[:,-1] = 0
-leaf_inc = valid * is_leaf.long().view(-1,  1)
+leaf_inc = valid * is_leaf.long().view(-1, 1)
 self.n_vals[self.env_indices_expnd, self.visits, self.actions] += leaf_inc
 ```
 To increment $W$ values, we need to make sure rewards reflect the current player's perspective at each node along the path. We initialize a tensor `self.reward_indices`:
 ```python
-self.reward_indices =  self.build_reward_indices(env.num_players)
+self.reward_indices = self.build_reward_indices(env.num_players)
 ```
 ```python
 def build_reward_indices(self, num_players: int) -> torch.Tensor:
-	num_repeats = math.ceil(self.max_nodes / num_players)
-	return torch.tensor([1] + [0] * (num_players - 1), dtype=torch.bool, device=self.device).repeat(num_repeats)[:self.max_nodes].view(1,  -1)
+    num_repeats = math.ceil(self.max_nodes / num_players)
+    return torch.tensor([1] + [0] * (num_players - 1), dtype=torch.bool, device=self.device).repeat(num_repeats)[:self.max_nodes].view(1, -1)
 ```
 which holds a boolean tensor whose indices reflect which nodes along the path from root to leaf should have their rewards flipped. This works well for single and two-player environments but may need to be adjusted/modified for environments with more than two players.
 
@@ -435,8 +427,8 @@ Now that we've run backpropagation for any leaf nodes encountered, it's time to 
 
 First, we'll increment depths to reflect having traveled 1 node further, and reset it to 1 if we've reached a leaf node:
 ```python
-self.depths *=  ~is_leaf
-self.depths +=  1
+self.depths *= ~is_leaf
+self.depths += 1
 self.max_depths = torch.max(self.max_depths, self.depths)
 ```
 (we maintain `self.max_depths` for persisting subtrees)
@@ -452,7 +444,7 @@ self.actions *= ~is_leaf.view(-1, 1)
 The final step of one iteration is resetting `self.cur_nodes` to the root node (index = 1) for any leaf nodes:
 ```python
 self.env.load_node(is_leaf, saved)
-self.cur_nodes *=  ~is_leaf
+self.cur_nodes *= ~is_leaf
 self.cur_nodes += is_leaf
 ```
 We use `env.load_node` to load the environment state that we cached earlier!
@@ -471,8 +463,8 @@ self.env.load_node(self.cur_nodes.bool(), saved)
 # self.cur_nodes.bool() is a tensor filled with ones, so we reload every environment
 # return visited counts at the root node
 max_inds = self.n_vals[self.env_indices, self.cur_nodes].argmax(dim=1)
-max_q_vals = self.w_vals[self.env_indices, self.cur_nodes, max_inds] /  self.n_vals[self.env_indices, self.cur_nodes, max_inds]
-return  self.n_vals[self.env_indices, self.cur_nodes], max_q_vals
+max_q_vals = self.w_vals[self.env_indices, self.cur_nodes, max_inds] / self.n_vals[self.env_indices, self.cur_nodes, max_inds]
+return self.n_vals[self.env_indices, self.cur_nodes], max_q_vals
 ```
 We just made it though every line of an MCTS evaluation! You can see the full source code here: [mcts.py](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/mcts.py#L158)
 
@@ -484,14 +476,14 @@ This is a hyperparameter that can be adjusted. A value of 1.0 has no effect on t
 
 ```python
 def choose_actions(self, visits: torch.Tensor) -> torch.Tensor:
-	if self.config.temperature > 0:
-		return torch.multinomial(
-			torch.pow(visits, 1/self.config.temperature), 
-			1, 	
-			replacement=True
-		).flatten()
-	else:
-		return rand_argmax_2d(visits).flatten()
+    if self.config.temperature > 0:
+	return torch.multinomial(
+	    torch.pow(visits, 1/self.config.temperature), 
+	    1, 	
+	    replacement=True
+	).flatten()
+    else:
+        return rand_argmax_2d(visits).flatten()
 ```
 (from [alphazero.py](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/alphazero.py#L22))
 
@@ -505,44 +497,44 @@ With AlphaZero, we know the true state throughout the entire search process, so 
 Subtrees are persisted using the following two functions, which I'll explain line-by-line:
 ```python
 def propogate_root_subtrees(self):
-	self.subtrees.zero_()
-	self.subtrees += self.slots_aranged
-	self.parents[:, 0] =  0
-	for _ in range(self.max_depths.max() + 1):
-		parent_subtrees = self.subtrees[self.env_indices_expnd, self.parents]
-		self.subtrees = (parent_subtrees * (parent_subtrees >  1)) + (self.subtrees * (parent_subtrees <= 1))
+    self.subtrees.zero_()
+    self.subtrees += self.slots_aranged
+    self.parents[:, 0] = 0
+    for _ in range(self.max_depths.max() + 1):
+	parent_subtrees = self.subtrees[self.env_indices_expnd, self.parents]
+	self.subtrees = (parent_subtrees * (parent_subtrees > 1)) + (self.subtrees * (parent_subtrees <= 1))
 
 def load_subtree(self, actions: torch.Tensor):
-	self.propogate_root_subtrees()
+    self.propogate_root_subtrees()
 	
-	subtree_master_indices = self.next_idx[self.env_indices, 1, actions]
-	is_real = subtree_master_indices >  1
-	new_nodes = (self.subtrees == subtree_master_indices.view(-1,  1))
+    subtree_master_indices = self.next_idx[self.env_indices, 1, actions]
+    is_real = subtree_master_indices > 1
+    new_nodes = (self.subtrees == subtree_master_indices.view(-1, 1))
 	
-	translation = new_nodes * is_real.view(-1,  1) * new_nodes.long().cumsum(dim=1)
+    translation = new_nodes * is_real.view(-1, 1) * new_nodes.long().cumsum(dim=1)
 	
-	old_subtree_idxs =  self.slots_aranged * new_nodes
-	self.next_empty = torch.amax(translation, dim=1) +  1
-	self.next_empty.clamp_(min=2)
-	erase =  self.slots_aranged * (self.slots_aranged >= self.next_empty.view(-1,  1))
+    old_subtree_idxs = self.slots_aranged * new_nodes
+    self.next_empty = torch.amax(translation, dim=1) + 1
+    self.next_empty.clamp_(min=2)
+    erase = self.slots_aranged * (self.slots_aranged >= self.next_empty.view(-1, 1))
 	
-	self.w_vals[self.env_indices_expnd, translation] = self.w_vals[self.env_indices_expnd, old_subtree_idxs]
-	self.w_vals[self.env_indices_expnd, erase] =  0
+    self.w_vals[self.env_indices_expnd, translation] = self.w_vals[self.env_indices_expnd, old_subtree_idxs]
+    self.w_vals[self.env_indices_expnd, erase] = 0
 	
-	self.n_vals[self.env_indices_expnd, translation] = self.n_vals[self.env_indices_expnd, old_subtree_idxs]
-	self.n_vals[self.env_indices_expnd, erase] = 0
+    self.n_vals[self.env_indices_expnd, translation] = self.n_vals[self.env_indices_expnd, old_subtree_idxs]
+    self.n_vals[self.env_indices_expnd, erase] = 0
 	
-	self.p_vals[self.env_indices_expnd, translation] = self.p_vals[self.env_indices_expnd, old_subtree_idxs]
-	self.p_vals[self.env_indices_expnd, erase] = 0
+    self.p_vals[self.env_indices_expnd, translation] = self.p_vals[self.env_indices_expnd, old_subtree_idxs]
+    self.p_vals[self.env_indices_expnd, erase] = 0
 	
-	self.next_idx[self.env_indices_expnd, translation] = translation[self.env_indices.view(-1, 1, 1), self.next_idx]
-	self.next_idx[self.env_indices_expnd, erase] = 0
+    self.next_idx[self.env_indices_expnd, translation] = translation[self.env_indices.view(-1, 1, 1), self.next_idx]
+    self.next_idx[self.env_indices_expnd, erase] = 0
 
-	self.parents[self.env_indices_expnd, translation] = translation[self.env_indices_expnd, self.parents]
-	self.parents[self.env_indices_expnd, erase] = 0
+    self.parents[self.env_indices_expnd, translation] = translation[self.env_indices_expnd, self.parents]
+    self.parents[self.env_indices_expnd, erase] = 0
 
-	self.max_depths -=  1
-	self.max_depths.clamp_(min=1)
+    self.max_depths -= 1
+    self.max_depths.clamp_(min=1)
 ```
 We can divide persisting subtrees into a few steps:
 1. Assign each node to a root subtree
@@ -557,26 +549,26 @@ First, we need to figure out which root subtree each node in the search tree bel
 We create `self.subtrees` (shape $N$ x $M$) to store the root subtree each node belongs to when MCTS is initialized.
 ```python
 self.subtrees = torch.zeros(
-	(self.parallel_envs, self.total_slots), 
-	dtype=torch.long, 
-	device=self.device, 
-	requires_grad=False
+    (self.parallel_envs, self.total_slots), 
+    dtype=torch.long, 
+    device=self.device, 
+    requires_grad=False
 ) # index by master id
 ```
 First, we zero out each subtree, and set each node's subtree equal to its own ID.
 ```python
 def propogate_root_subtrees(self):
-	self.subtrees.zero_()
-	self.subtrees += self.slots_aranged # node index value = node index
-	self.parents[:, 0] =  0
+    self.subtrees.zero_()
+    self.subtrees += self.slots_aranged # node index value = node index
+    self.parents[:, 0] = 0
 ```
 The plan is to iteratively set each node's subtree equal to its parent subtree, until all nodes subtrees are assigned one of the root node's children. We will have to do this at most $D$ times for each instance, where $D$ is the maximum depth of the tree. Fortunately, we saved this value for each MCTS instance in `self.max_depths` during MCTS iteration, We know how many times we'll need to iterate at most -- it's the maximum of `self.max_depths`, or `self.max_depths.max()`!
 
 ```python
 for _ in range(self.max_depths.max() + 1):
-	parent_subtrees = self.subtrees[self.env_indices_expnd, self.parents]
-	self.subtrees = (parent_subtrees * (parent_subtrees > 1)) + \
-					(self.subtrees * (parent_subtrees <= 1))
+    parent_subtrees = self.subtrees[self.env_indices_expnd, self.parents]
+    self.subtrees = (parent_subtrees * (parent_subtrees > 1)) + \
+		(self.subtrees * (parent_subtrees <= 1))
 ```
 For each of $D_{max}$ iterations, we set each node's subtree equal to its parent subtree, except in the case where its parent subtree is the root, so that we only collapse as far as the root's children. After we're done iterating, `self.subtrees` contains the immediate root subtree that each and every node belongs to.
 
@@ -641,7 +633,7 @@ self.parents[self.env_indices_expnd, erase] = 0
 ### Adjusting MCTS State
 State should now be in good shape, we've remapped all the subtree nodes and updated `self.next_empty`. All that's left to do is to update `self.max_depths`, which we can just decrease by 1 have height $h_{s} <= h_{root} - 1$. This is an approximation, since the highest subtree could have been in a branch that was pruned, but an upper bound is good enough for our purposes.
 ```python
-self.max_depths -=  1
+self.max_depths -= 1
 self.max_depths.clamp_(min=1)
 ```
 And that's it! This allows us to save lots of work by persisting subtrees from previous MCTS evaluations! You can view the full source code [here](https://github.com/lowrollr/turbozero/blob/c48129ce1a4c6d96acb6dc248a7f0e06737de65c/core/algorithms/mcts.py#L272).
