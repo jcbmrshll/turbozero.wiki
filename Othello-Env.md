@@ -1,4 +1,3 @@
-(This page is unfinished)
 
 Othello, also called Reversi, is a turn-based, 2-player game, usually played on an 8x8 board. One player plays with black pieces, and the other with white pieces. The game can be boiled down to a few basic rules:
  * Players take turns, placing a single piece on the board.
@@ -28,18 +27,19 @@ In addition to the demo, you can play Othello here: [eothello.com](https://www.e
  In order to vectorize the Othello environment, a few tricks are necessary. These involve two main operations: generating legal actions, and applying a move to the board. Because these two operations often happen one after the other, we can be clever and avoid repeating work as well.
 
  Keep in mind that in order to vectorize the environment, we need to write every operation that can be applied to the game state as a series of multi-dimensional matrix operations! This means we'll be manipulating PyTorch tensors, and will allow us to utilize the power of GPUs to greatly accelerate environment computation and therefore immensely accelerate model training.
+ 
 ### Generating legal actions
  For an action to be legal, it must make a 'sandwich' of the opponet's tiles between two of the current player's own tiles. On the starting board, this means the following actions are available (shown in red, black to play):
 
 ![starting actions](https://github.com/lowrollr/turbozero/blob/main/envs/othello/misc/legal_starting_actions.png)
 
- Our task really boils down to checking if placing our tile on a certain square is legal, looking for any 'sandwiches'. Then we can apply this algorithm to each of the 64 squares, we'll just want to make sure it's vectorizable.
-
- To acheive this, we'll actually borrow a technique from elsewhere in ML: convolutions! I'm quite fond of convolutions for vectorizing tasks like these. 
+ Our task really boils down to checking if placing our tile on a certain square is legal, by checking for *sandwiches*, or flanked opponent pieces. Then we can apply this algorithm to each of the 64 squares -- we'll just want to make sure it's vectorizable.
  
- If you wanted to implement an *Othello* game to play against your friends in your browser, you might take a different, more efficient approach. You might iteratively check neighboring tiles in each direction from the square in question, with conditional logic to find *sandwiches* and logic to break out of the iteration once you do. However, keeping in mind we want to run thousands of these environments on the GPU in parallel, conditional logic local to a single environment is off the table -- it means we'd have to apply that logic to each environment sequentially and even linear runtime is *not* acceptable here (*doesn't it feel great to say that?*).
+To acheive this, we'll actually borrow a technique from elsewhere in ML: convolutions! I'm quite fond of convolutions for vectorizing tasks like these. 
+ 
+If you wanted to implement an *Othello* game to play against your friends in your browser, you might take a different, more efficient approach. You might iteratively check neighboring tiles in each direction from the square in question, with conditional logic to find *flanks* and logic to break out of the iteration once you do. However, keeping in mind we want to run thousands of these environments on the GPU in parallel, conditional logic local to a single environment is off the table -- it means we'd have to apply that logic to each environment sequentially and even linear runtime is *not really acceptable* here (*doesn't it feel great to say that?*).
 
- Anyways, back to convolutions. One observation to make is that in our 8x8 *Othello* gridworld, there are a finite number of *sandwiches*. To be more precise, given any square, we know that we could *sandwich* an opponet's tile in any of the 8 (4 diagonal, 2 horizontal, 2 vertical) directions, and our sandwich can contain at most *6* opponet tiles given the size of the board. This gives us 48 distinct sandwiches (a menu!).
+ Anyways, back to convolutions. One observation to make is that in our 8x8 *Othello* gridworld, there are a finite number of possible flanks. To be more precise, given any square, we know that we could *sandwich* an opponet's tile in any of the 8 (4 diagonal, 2 horizontal, 2 vertical) directions, and our sandwich can contain at most *6* opponet tiles given the size of the board. This gives us 48 distinct sandwiches (a menu!).
 
  We can represent each *sandwich* as a matrix:
  ![menu](https://github.com/lowrollr/turbozero/blob/main/envs/othello/misc/othello_sandwich_menu.png)
@@ -113,7 +113,7 @@ In this example, we know that the red highlighed square is a legal action, so le
     ]]])
 ```
 
-As you can see, we get a bunch of values as the result of our convolution. If you read the code, you'll see that I assign 'magic numbers' to each convolution, which is simply the value that will be present when the particular *sandwich* is possible on a given square. In this case, our magic number is 3 (it's just *sandwich length - 1*). Note that we must add some padding (board size - 1) to these convolutions, so that we can check every possible *sandwich* for a given square, even if an irrelevant part of the convolutional kernel is 'out of bounds'. There is some additional code that maps these convolution results back to their respective squares, which I won't discuss here.
+As you can see, we get a bunch of values as the result of our convolution. If you read the code, you'll see that I assign 'magic numbers' to each convolution, which is simply the value that will be present when the particular flank is possible on a given square. In this case, our magic number is 3 (it's just *sandwich length - 1*). Note that we must add some padding (board size - 1) to these convolutions, so that we can check every possible *sandwich* for a given square, even if an irrelevant part of the convolutional kernel is 'out of bounds'. There is some additional code that maps these convolution results back to their respective squares, which I won't discuss here.
 
 Given *N* parallel environments, when we convolve the full kernel (48 *sandwiches* x 2 x 8 x 8) with the vectorized game state (*N* x 2 x 8 x 8) and padding=7, the result is an (*N* x 48 x 15 x 15) tensor, which we can carefully map back to an (*N* x 48 x 8 x 8) tensor s.t. convolutions map properly back to board coordinates. We can compare this to our magic numbers, and get a boolean (*N* x 48 x 8 x 8) where a value is true if the corresponding *sandwich* in the game and grid space is possible. Then, calculating legal moves is as simple as checking if any of the 48 values for a particular board space and game are True.
 
@@ -135,7 +135,7 @@ This can be neatly done with the following code (bl_idx, br_idx, tl_idx, tr_idx 
 ```
 This approach would be crazy for a single-threaded application, and likely much slower than an algorithm a typical undergrad might come up with for a homework assignment. However, when we scale up to thousands of environments and take advantage of hardware-acceleration via GPUs, the speedups acheived with this vectorized approach are immense, as we can scale up at the cost of insignificant additional runtime. 
 
-![](https://github.com/lowrollr/turbozero/blob/main/misc/benchmark.png)
+![scaling up](https://github.com/lowrollr/turbozero/blob/main/misc/benchmark.png)
 
 
 ### Applying actions to the game state
@@ -143,4 +143,4 @@ This approach would be crazy for a single-threaded application, and likely much 
 
  We already calculated each valid ray for each square on the board, before was picked. If we still had access to the (*N* x 48 x 8 x 8) ray tensor, we could simply flip all of the activated rays. Since in many cases we check for legal actions and then make a move, we can cache the ray tensor used when calculating legal actions, and use it again to know which values to flip. If not, we can simply calculate it again.
 
-## Training Results
+
