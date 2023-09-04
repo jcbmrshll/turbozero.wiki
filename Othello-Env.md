@@ -145,6 +145,6 @@ This approach would be crazy for a single-threaded application, and likely much 
 
 ## Configuration
 * `board_size`: length and width of the board (values other than 8 are not currently supported)
-* `book`: path to an opening book file, if provided each game will start with an 8-move sequence that results in an approximately equal position. Useful for comparing performance of deterministic algorithms
+* `book`: path to an opening book file, if provided each game will start with an 8-move sequence that results in an approximately equal position. Useful for comparing performance of deterministic algorithms. An opening book file is included [here](https://github.com/lowrollr/turbozero/blob/main/envs/othello/misc/book.txt).
 
 
