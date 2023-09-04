@@ -12,9 +12,9 @@ Othello, also called Reversi, is a turn-based, 2-player game, usually played on 
 For a full discussion of the rules and game mechanics, see [wikipedia](https://en.wikipedia.org/wiki/Reversi).
 
 In addition to the demo, you can play Othello here: [eothello.com](https://www.eothello.com).
+* [*OLIVAW: Mastering Othello without Human Knowledge, nor a Fortune*](https://arxiv.org/abs/2103.17228v4)
+* [*Learning to Play Othello with Deep Neural Networks*](https://arxiv.org/abs/1711.06583)
 
-Due to its simplicity, Othello has become a trendy proving ground for RL algorithms. A few selected works include:
- * 
 
 ## Environment Specs
  |Item | Size | Notes |
