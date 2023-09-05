@@ -143,6 +143,8 @@ This approach would be crazy for a single-threaded application, and likely much 
 
  We already calculated each valid ray for each square on the board, before was picked. If we still had access to the (*N* x 48 x 8 x 8) ray tensor, we could simply flip all of the activated rays. Since in many cases we check for legal actions and then make a move, we can cache the ray tensor used when calculating legal actions, and use it again to know which values to flip. If not, we can simply calculate it again.
 
+(rest of explanation coming soon)
+
 ## Configuration
 * `board_size`: length and width of the board (values other than 8 are not currently supported)
 * `book`: path to an opening book file, if provided each game will start with an 8-move sequence that results in an approximately equal position. Useful for comparing performance of deterministic algorithms. An opening book file is included [here](https://github.com/lowrollr/turbozero/blob/main/envs/othello/misc/book.txt).
