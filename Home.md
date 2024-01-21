@@ -1,3 +1,3 @@
 Welcome to the turbozero wiki!
 
-Get started [here](https://github.com/lowrollr/turbozero#quickstart).
+These wiki pages are old and will be deleted soon! 
